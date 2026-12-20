@@ -1,0 +1,372 @@
+// HackOps Local Development Schema (SQLite via Prisma ORM)
+// Runs zero-config out of the box for local development & live evaluation.
+// For production PostgreSQL (Supabase / Neon), copy prisma/schema.postgresql.prisma
+// over this file and run `prisma db push` or `prisma migrate deploy`.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  role         String   @default("PARTICIPANT") // ORGANIZER | PARTICIPANT | MENTOR | JUDGE
+  organization String?
+  title        String?
+  bio          String?
+  skills       String   @default("[]") // JSON array of skill strings
+  githubUrl    String?
+  linkedinUrl  String?
+  phone        String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  organizedEvents    Event[]              @relation("EventOrganizer")
+  registrations      Registration[]
+  createdTeams       Team[]               @relation("TeamCreator")
+  teamMemberships    TeamMember[]
+  joinRequests       JoinRequest[]
+  scannedCheckIns    CheckIn[]            @relation("CheckInScanner")
+  createdTickets     MentorTicket[]       @relation("TicketCreator")
+  claimedTickets     MentorTicket[]       @relation("TicketClaimer")
+  mentorAvailability MentorAvailability[]
+  judgeAssignments   JudgeAssignment[]
+  scores             Score[]
+  budgetItems        BudgetItem[]         @relation("BudgetRecorder")
+
+  @@index([role])
+}
+
+model Event {
+  id                     String    @id @default(cuid())
+  slug                   String    @unique
+  title                  String
+  tagline                String
+  description            String
+  venue                  String
+  startsAt               DateTime
+  endsAt                 DateTime
+  registrationDeadline   DateTime
+  submissionDeadline     DateTime
+  maxTeamSize            Int       @default(4)
+  maxParticipants        Int       @default(250)
+  status                 String    @default("REGISTRATION_OPEN") // DRAFT | REGISTRATION_OPEN | LIVE | JUDGING | COMPLETED
+  leaderboardPublished   Boolean   @default(false)
+  leaderboardPublishedAt DateTime?
+  organizerId            String
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  organizer          User                 @relation("EventOrganizer", fields: [organizerId], references: [id], onDelete: Cascade)
+  tracks             EventTrack[]
+  registrations      Registration[]
+  teams              Team[]
+  submissions        Submission[]
+  checkIns           CheckIn[]
+  mentorTickets      MentorTicket[]
+  mentorAvailability MentorAvailability[]
+  rubric             Rubric?
+  judgeAssignments   JudgeAssignment[]
+  scores             Score[]
+  sponsors           Sponsor[]
+  budgetItems        BudgetItem[]
+
+  @@index([status])
+  @@index([organizerId])
+}
+
+model EventTrack {
+  id          String   @id @default(cuid())
+  eventId     String
+  name        String
+  description String
+  colorHex    String   @default("#C2592B")
+  createdAt   DateTime @default(now())
+
+  event   Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  teams   Team[]
+  tickets MentorTicket[]
+
+  @@unique([eventId, name])
+  @@index([eventId])
+}
+
+model Registration {
+  id               String   @id @default(cuid())
+  userId           String
+  eventId          String
+  status           String   @default("CONFIRMED") // CONFIRMED | WAITLISTED | CANCELLED
+  dietaryNotes     String?
+  tshirtSize       String?  @default("M")
+  qrTokenHash      String   @unique
+  qrTokenEncrypted String
+  passCode         String   @unique // Human-friendly display reference (NOT the secret QR token)
+  registeredAt     DateTime @default(now())
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event    Event     @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  checkIns CheckIn[]
+
+  @@unique([userId, eventId])
+  @@index([eventId])
+  @@index([status])
+}
+
+model Team {
+  id                  String   @id @default(cuid())
+  eventId             String
+  trackId             String?
+  name                String
+  tagline             String
+  description         String
+  tableNumber         String?
+  recruiting          Boolean  @default(true)
+  lookingForSkills    String   @default("[]") // JSON array
+  creatorId           String
+  tieReviewed         Boolean  @default(false)
+  organizerReviewNote String?
+  manualRankOffset    Int      @default(0) // Used only when organizer documents tie-break decision
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  event            Event             @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  track            EventTrack?       @relation(fields: [trackId], references: [id], onDelete: SetNull)
+  creator          User              @relation("TeamCreator", fields: [creatorId], references: [id], onDelete: Cascade)
+  members          TeamMember[]
+  joinRequests     JoinRequest[]
+  submission       Submission?
+  mentorTickets    MentorTicket[]
+  judgeAssignments JudgeAssignment[]
+  scores           Score[]
+
+  @@unique([eventId, name])
+  @@index([eventId])
+  @@index([trackId])
+}
+
+model TeamMember {
+  id       String   @id @default(cuid())
+  teamId   String
+  userId   String
+  role     String   @default("MEMBER") // LEADER | MEMBER
+  joinedAt DateTime @default(now())
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, userId])
+  @@index([userId])
+}
+
+model JoinRequest {
+  id          String    @id @default(cuid())
+  teamId      String
+  userId      String
+  message     String?
+  status      String    @default("PENDING") // PENDING | ACCEPTED | REJECTED | CANCELLED
+  createdAt   DateTime  @default(now())
+  respondedAt DateTime?
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, userId])
+  @@index([teamId, status])
+  @@index([userId])
+}
+
+model Submission {
+  id           String    @id @default(cuid())
+  teamId       String    @unique
+  eventId      String
+  title        String
+  summary      String
+  githubUrl    String
+  demoUrl      String?
+  pitchDeckUrl String?
+  techStack    String    @default("[]") // JSON array
+  submittedAt  DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  lockedAt     DateTime?
+
+  team  Team  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId])
+}
+
+model CheckIn {
+  id             String   @id @default(cuid())
+  registrationId String
+  eventId        String
+  type           String   // CHECK_IN | MEAL_BREAKFAST | MEAL_LUNCH | MEAL_DINNER | SWAG
+  scannedById    String
+  scannedAt      DateTime @default(now())
+  notes          String?
+
+  registration Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  event        Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  scannedBy    User         @relation("CheckInScanner", fields: [scannedById], references: [id], onDelete: Cascade)
+
+  @@unique([registrationId, type])
+  @@index([eventId, type])
+}
+
+model MentorTicket {
+  id            String    @id @default(cuid())
+  eventId       String
+  teamId        String?
+  trackId       String?
+  createdById   String
+  claimedById   String?
+  tableNumber   String
+  title         String
+  description   String
+  status        String    @default("PENDING") // PENDING | CLAIMED | IN_PROGRESS | RESOLVED | CANCELLED
+  priority      String    @default("NORMAL") // LOW | NORMAL | HIGH
+  feedbackNotes String?
+  createdAt     DateTime  @default(now())
+  claimedAt     DateTime?
+  startedAt     DateTime?
+  resolvedAt    DateTime?
+  updatedAt     DateTime  @updatedAt
+
+  event     Event       @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  team      Team?       @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  track     EventTrack? @relation(fields: [trackId], references: [id], onDelete: SetNull)
+  createdBy User        @relation("TicketCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  claimedBy User?       @relation("TicketClaimer", fields: [claimedById], references: [id], onDelete: SetNull)
+
+  @@index([eventId, status])
+  @@index([claimedById])
+  @@index([trackId])
+}
+
+model MentorAvailability {
+  id              String   @id @default(cuid())
+  eventId         String
+  mentorId        String
+  isAvailable     Boolean  @default(true)
+  specialtyTracks String   @default("[]") // JSON array of track names/skills
+  location        String?
+  statusNote      String?
+  updatedAt       DateTime @updatedAt
+
+  event  Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  mentor User  @relation(fields: [mentorId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, mentorId])
+  @@index([eventId, isAvailable])
+}
+
+model Rubric {
+  id          String   @id @default(cuid())
+  eventId     String   @unique
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  event    Event             @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  criteria RubricCriterion[]
+  scores   Score[]
+}
+
+model RubricCriterion {
+  id          String @id @default(cuid())
+  rubricId    String
+  name        String
+  description String
+  weight      Float  // Percentage weight (sum across rubric must equal 100)
+  maxScore    Int    @default(10)
+  sortOrder   Int    @default(0)
+
+  rubric Rubric @relation(fields: [rubricId], references: [id], onDelete: Cascade)
+
+  @@index([rubricId])
+}
+
+model JudgeAssignment {
+  id         String   @id @default(cuid())
+  eventId    String
+  judgeId    String
+  teamId     String
+  assignedAt DateTime @default(now())
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  judge User  @relation(fields: [judgeId], references: [id], onDelete: Cascade)
+  team  Team  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@unique([judgeId, teamId])
+  @@index([eventId, judgeId])
+}
+
+model Score {
+  id                  String    @id @default(cuid())
+  eventId             String
+  judgeId             String
+  teamId              String
+  rubricId            String
+  criterionScoresJson String    @default("{}") // { [criterionId]: number }
+  weightedTotal       Float     @default(0) // 0 - 100 weighted percentage score (raw, never overwritten)
+  notes               String?
+  status              String    @default("DRAFT") // DRAFT | SUBMITTED
+  submittedAt         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  event  Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  judge  User   @relation(fields: [judgeId], references: [id], onDelete: Cascade)
+  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  rubric Rubric @relation(fields: [rubricId], references: [id], onDelete: Cascade)
+
+  @@unique([judgeId, teamId])
+  @@index([eventId, status])
+  @@index([teamId])
+}
+
+model Sponsor {
+  id           String   @id @default(cuid())
+  eventId      String
+  name         String
+  tier         String   @default("SILVER") // PLATINUM | GOLD | SILVER | COMMUNITY
+  amount       Float
+  contactName  String?
+  contactEmail String?
+  website      String?
+  status       String   @default("CONFIRMED") // CONFIRMED | PENDING
+  notes        String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId])
+}
+
+model BudgetItem {
+  id           String   @id @default(cuid())
+  eventId      String
+  title        String
+  category     String   // VENUE | FOOD | PRIZES | SWAG | LOGISTICS
+  amount       Float
+  type         String   @default("EXPENSE") // EXPENSE | PLANNED
+  vendor       String?
+  notes        String?
+  incurredAt   DateTime @default(now())
+  recordedById String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  event      Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  recordedBy User  @relation("BudgetRecorder", fields: [recordedById], references: [id], onDelete: Cascade)
+
+  @@index([eventId, category])
+}
